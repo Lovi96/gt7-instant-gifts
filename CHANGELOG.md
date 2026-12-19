@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1 (2026-12-19)
+
+- Supports GT7 **v1.73** on RyGT as well as v1.71. The installer detects the version.
+- Works next to GT7 Classic Career on 1.73, where both mods add a code section to the exe, in
+  any install or uninstall order.
+
 ## 1.0 (2026-12-18)
 
 First release.

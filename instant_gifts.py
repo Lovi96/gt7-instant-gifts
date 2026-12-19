@@ -1,6 +1,6 @@
 """GT7 Instant Gifts: open a roulette ticket in Gifts and get your prize at once, no wheel.
 
-A standalone mod for Gran Turismo 7 (PS4 v1.71) on RyGT. It works on its own and next to other
+A standalone mod for Gran Turismo 7 (PS4 v1.71 or v1.73) on RyGT. It works on its own and next to other
 mods such as GT7 Classic Career, and it changes nothing about RyGT itself.
 
 How it works: the wheel is a stage scene that the Gifts screen loads from a command file
@@ -29,7 +29,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = "1.0"
+VERSION = "1.1"
 EXE_NAME = "Gran Turismo 7.exe"
 SECTION_NAME = b".igift\0\0"
 SECTION_FLAGS = 0xE0000020  # code | execute | read | write (three flag bytes live in it)
@@ -54,8 +54,10 @@ CODE = bytes.fromhex(
     "0010803d81010000000f8589010010e984020010803d6f010000007505e976030010c3"
 )
 ENTRY = {'queue': 0, 'sfx': 563, 'bgm': 586, 'snde': 609, 'snde2': 636}
-FIXUPS = [('0x19a', '0x2189506'), ('0x241', '0x217551d'), ('0x246', '0x281b730'), ('0x258', '0x217551d'), ('0x25d', '0x2817d30'), ('0x266', '0x20e63c1'), ('0x273', '0x20e63c1'), ('0x278', '0x20e63e5'), ('0x286', '0x34f3720')]
-FIXUPS = [(int(a, 16), int(b, 16)) for a, b in FIXUPS]
+# rel32 fields of the section's jumps into the game: (offset, which game address)
+FIXUPS = [(0x19a, "resume"), (0x241, "sfx_exit"), (0x246, "sfx_fn"), (0x258, "sfx_exit"),
+          (0x25d, "bgm_fn"), (0x266, "snde_exit"), (0x273, "snde_exit"), (0x278, "snde_play"),
+          (0x286, "snde2_play")]
 DATA = {  # offset: text, compared case-insensitively so stored OR 0x20
     0x300: b'/Roulette2/Roulette_item?.txt',
     0x320: b'setScreenColorScaleTarget 1 0.5',
@@ -67,24 +69,44 @@ RESTORE = b"setScreenColorScaleTarget 1 0"
 # Queued right after a wheel file: seek its clock (60 frames per second) far past the spin's end.
 COMMANDS = [b"resetSceneFrame 36000"]
 
-# Patch sites (exe RVAs, GT7 v1.71): (rva, original bytes, entry, kind)
+# Patch sites per game version (exe RVAs): (rva, original bytes, entry, kind)
 #   queue: entry of the stage queue function (push rbp / mov rbp,rsp / push r15 are replayed)
 #   sfx/bgm: "call" of the sound player setup in the timeline's SFXP and BGMP events
 #   snde/snde2: where the two entity event handlers start an SNDE (entity sound) event
-SITES = [
-    (0x2189500, bytes.fromhex("554889e54157"), "queue", "jmp"),
-    (0x21753B6, bytes.fromhex("e875636a00"), "sfx", "call"),
-    (0x21756E8, bytes.fromhex("e843266a00"), "bgm", "call"),
-    (0x20E63BC, bytes.fromhex("80fa017424"), "snde", "jmp"),
-    (0x34F2B58, bytes.fromhex("e9c30b0000"), "snde2", "jmp"),
-]
+# and the game addresses the section jumps back to. 1.73 was matched to 1.71 function by function.
+GAMES = {
+    "1.71": {
+        "sites": [
+            (0x2189500, bytes.fromhex("554889e54157"), "queue", "jmp"),
+            (0x21753B6, bytes.fromhex("e875636a00"), "sfx", "call"),
+            (0x21756E8, bytes.fromhex("e843266a00"), "bgm", "call"),
+            (0x20E63BC, bytes.fromhex("80fa017424"), "snde", "jmp"),
+            (0x34F2B58, bytes.fromhex("e9c30b0000"), "snde2", "jmp"),
+        ],
+        "targets": {"resume": 0x2189506, "sfx_exit": 0x217551D, "sfx_fn": 0x281B730,
+                    "bgm_fn": 0x2817D30, "snde_exit": 0x20E63C1, "snde_play": 0x20E63E5,
+                    "snde2_play": 0x34F3720},
+    },
+    "1.73": {
+        "sites": [
+            (0x1F7A940, bytes.fromhex("554889e54157"), "queue", "jmp"),
+            (0x1F664C6, bytes.fromhex("e8952e6100"), "sfx", "call"),
+            (0x1F667F8, bytes.fromhex("e8e3f26000"), "bgm", "call"),
+            (0x1ED620C, bytes.fromhex("80fa017424"), "snde", "jmp"),
+            (0x35FF858, bytes.fromhex("e9c30b0000"), "snde2", "jmp"),
+        ],
+        "targets": {"resume": 0x1F7A946, "sfx_exit": 0x1F6662D, "sfx_fn": 0x2579360,
+                    "bgm_fn": 0x2575AE0, "snde_exit": 0x1ED6211, "snde_play": 0x1ED6235,
+                    "snde2_play": 0x3600420},
+    },
+}
 
 
-def section_blob(section_rva: int) -> bytes:
+def section_blob(game: dict, section_rva: int) -> bytes:
     blob = bytearray(BLOB_SIZE)
     blob[:len(CODE)] = CODE
-    for at, target in FIXUPS:
-        struct.pack_into("<i", blob, at, target - (section_rva + at + 4))
+    for at, name in FIXUPS:
+        struct.pack_into("<i", blob, at, game["targets"][name] - (section_rva + at + 4))
     for off, text in DATA.items():
         low = bytes(b | 0x20 for b in text)
         blob[off:off + len(low)] = low
@@ -139,76 +161,106 @@ class Pe:
         raise ValueError(f"RVA {rva:#x} is not in the file")
 
     def ours(self):
-        last = self.sections()[-1]
-        return last if last[1] == SECTION_NAME else None
+        # Not always the last section: on 1.73 GT7 Classic Career appends one too.
+        for s in self.sections():
+            if s[1] == SECTION_NAME:
+                return s
+        return None
+
+
+def _sites_now(data: bytearray, pe: Pe, game: dict) -> list[bytes] | None:
+    try:
+        return [bytes(data[pe.file_off(r):pe.file_off(r) + len(o)]) for r, o, _, _ in game["sites"]]
+    except ValueError:
+        return None
+
+
+def detect(data: bytearray) -> tuple[str, dict, str]:
+    """(game version, its table, state). State: not installed, installed, older version installed."""
+    pe = Pe(data)
+    sec = pe.ours()
+    for ver, game in GAMES.items():
+        cur = _sites_now(data, pe, game)
+        if cur is None:
+            continue
+        if all(c == o for c, (_, o, _, _) in zip(cur, game["sites"])):
+            return ver, game, "not installed"  # an unused .igift section may be left; it is reused
+        if sec is None:
+            continue
+        if not all(c == o or c[:1] in (b"\xe8", b"\xe9") for c, (_, o, _, _) in zip(cur, game["sites"])):
+            continue
+        want = [site_bytes(r, o, e, k, sec[2]) for r, o, e, k in game["sites"]]
+        if cur == want:
+            blob = section_blob(game, sec[2])
+            live = bytearray(data[sec[4]:sec[4] + BLOB_SIZE])
+            live[0x3F0:0x3F3] = blob[0x3F0:0x3F3]  # the three flags change while the game runs
+            if bytes(live) == blob:
+                return ver, game, "installed"
+        return ver, game, "older version installed"
+    raise RuntimeError("unexpected bytes at a patch site; this needs GT7 v1.71 or v1.73 on RyGT")
 
 
 def state(data: bytearray) -> str:
-    pe = Pe(data)
-    sec = pe.ours()
-    cur = [bytes(data[pe.file_off(r):pe.file_off(r) + len(o)]) for r, o, _, _ in SITES]
-    if sec is None:
-        if all(c == o for c, (_, o, _, _) in zip(cur, SITES)):
-            return "not installed"
-        raise RuntimeError("unexpected bytes at a patch site; this needs GT7 v1.71 on RyGT")
-    want = [site_bytes(r, o, e, k, sec[2]) for r, o, e, k in SITES]
-    if cur == want:
-        blob = section_blob(sec[2])
-        live = bytearray(data[sec[4]:sec[4] + BLOB_SIZE])
-        live[0x3F0:0x3F3] = blob[0x3F0:0x3F3]  # the three flags change while the game runs
-        if bytes(live) == blob:
-            return "installed"
-    return "older version installed"
+    return detect(data)[2]
 
 
 def install_exe(data: bytearray) -> bytearray:
+    ver, game, st = detect(data)
+    if st != "not installed":
+        raise RuntimeError("Instant Gifts is already installed")
     pe = Pe(data)
-    secs = pe.sections()
-    if any(s[1] == SECTION_NAME for s in secs):
-        raise RuntimeError("an .igift section is already present")
-    sec_align, file_align = struct.unpack_from("<II", data, pe.opt + 32)
-    size_of_headers = struct.unpack_from("<I", data, pe.opt + 60)[0]
-    # Certificate table (data directory 4): appending after a signature would break it.
-    if struct.unpack_from("<II", data, pe.opt + 112 + 8 * 4) != (0, 0):
-        raise RuntimeError("the exe is signed; refusing to change it")
-    new_hdr = pe.sec_table + 40 * len(secs)
-    if new_hdr + 40 > size_of_headers or any(data[new_hdr:new_hdr + 40]):
-        raise RuntimeError("no room for another section header")
-    for rva, orig, _, _ in SITES:
-        at = pe.file_off(rva)
-        if bytes(data[at:at + len(orig)]) != orig:
-            raise RuntimeError(f"unexpected bytes at {rva:#x}; this needs GT7 v1.71 on RyGT")
-    last = secs[-1]
-    rva = align(last[2] + last[3], sec_align)
-    raw = align(max(len(data), last[4] + last[5]), file_align)
-    blob = section_blob(rva)
-    raw_size = align(len(blob), file_align)
-    data.extend(b"\0" * (raw - len(data)))
-    data.extend(blob + b"\0" * (raw_size - len(blob)))
-    struct.pack_into("<8sIIIIIIHHI", data, new_hdr, SECTION_NAME, len(blob), rva, raw_size, raw,
-                     0, 0, 0, 0, SECTION_FLAGS)
-    struct.pack_into("<H", data, pe.nsec_at, len(secs) + 1)
-    struct.pack_into("<I", data, pe.opt + 56, align(rva + len(blob), sec_align))  # SizeOfImage
-    for site in SITES:
+    sec = pe.ours()
+    if sec is not None and sec[3] >= BLOB_SIZE:
+        rva = sec[2]  # left behind because another mod's section came after it: reuse it
+        data[sec[4]:sec[4] + BLOB_SIZE] = section_blob(game, rva)
+    else:
+        if sec is not None:
+            raise RuntimeError("an unexpected .igift section is present")
+        secs = pe.sections()
+        sec_align, file_align = struct.unpack_from("<II", data, pe.opt + 32)
+        size_of_headers = struct.unpack_from("<I", data, pe.opt + 60)[0]
+        # Certificate table (data directory 4): appending after a signature would break it.
+        if struct.unpack_from("<II", data, pe.opt + 112 + 8 * 4) != (0, 0):
+            raise RuntimeError("the exe is signed; refusing to change it")
+        new_hdr = pe.sec_table + 40 * len(secs)
+        if new_hdr + 40 > size_of_headers or any(data[new_hdr:new_hdr + 40]):
+            raise RuntimeError("no room for another section header")
+        last = secs[-1]
+        rva = align(last[2] + last[3], sec_align)
+        raw = align(max(len(data), last[4] + last[5]), file_align)
+        blob = section_blob(game, rva)
+        raw_size = align(len(blob), file_align)
+        data.extend(b"\0" * (raw - len(data)))
+        data.extend(blob + b"\0" * (raw_size - len(blob)))
+        struct.pack_into("<8sIIIIIIHHI", data, new_hdr, SECTION_NAME, len(blob), rva, raw_size, raw,
+                         0, 0, 0, 0, SECTION_FLAGS)
+        struct.pack_into("<H", data, pe.nsec_at, len(secs) + 1)
+        struct.pack_into("<I", data, pe.opt + 56, align(rva + len(blob), sec_align))  # SizeOfImage
+    for site in game["sites"]:
         at = pe.file_off(site[0])
         data[at:at + len(site[1])] = site_bytes(*site, rva)
     return data
 
 
 def uninstall_exe(data: bytearray) -> bytearray:
-    """Removes this or any earlier version: every site that jumps or calls into .igift is restored."""
+    """Removes this or any earlier version: every site that jumps or calls into .igift is restored.
+    The section itself is removed when it is the last one; if another mod appended a section after
+    it, it stays as unused bytes (nothing jumps to it) so that mod's section keeps its place."""
+    ver, game, _ = detect(data)
     pe = Pe(data)
     sec = pe.ours()
     if sec is None:
         raise RuntimeError("no .igift section")
     hdr, _, va, vsz, rptr, _ = sec
-    for rva, orig, _, _ in SITES:
+    for rva, orig, _, _ in game["sites"]:
         at = pe.file_off(rva)
         cur = bytes(data[at:at + len(orig)])
         if cur[:1] in (b"\xe8", b"\xe9") and va <= rva + 5 + struct.unpack("<i", cur[1:5])[0] < va + max(vsz, 0x1000):
             data[at:at + len(orig)] = orig
         elif cur != orig:
             raise RuntimeError(f"unexpected bytes at {rva:#x}")
+    if pe.sections()[-1][1] != SECTION_NAME:
+        return data
     sec_align = struct.unpack_from("<I", data, pe.opt + 32)[0]
     data[hdr:hdr + 40] = b"\0" * 40
     struct.pack_into("<H", data, pe.nsec_at, pe.nsec - 1)
@@ -233,10 +285,11 @@ def write_exe(exe: Path, data: bytes) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3 or argv[1] not in ("install", "uninstall", "status"):
+    if len(argv) < 3 or argv[1] not in ("install", "uninstall", "status"):
         print(__doc__.strip().splitlines()[-1])
         return 2
-    cmd, root = argv[1], Path(argv[2].strip().strip('"'))
+    # A dragged-in folder with spaces can arrive split or with stray quotes.
+    cmd, root = argv[1], Path(" ".join(argv[2:]).replace('"', "").strip())
     exe = root / EXE_NAME
     if not exe.is_file():
         print(f"{EXE_NAME} not found in {root}")
@@ -247,7 +300,7 @@ def main(argv: list[str]) -> int:
     for old in root.glob("user/savedata/*/download0/APP_DATA/gt7_instant_gifts"):
         shutil.rmtree(old, ignore_errors=True)
     if cmd == "status":
-        print(f"Instant Gifts {VERSION}: {st}")
+        print(f"Instant Gifts {VERSION}: {st} (GT7 {detect(data)[0]})")
         return 0
     if cmd == "install":
         if st != "not installed":
@@ -257,7 +310,8 @@ def main(argv: list[str]) -> int:
             raise RuntimeError("verification after install failed")
         print(f"Instant Gifts {VERSION} installed. Open a ticket in Gifts to try it.")
         return 0
-    if st != "not installed":
+    sec = Pe(data).ours()
+    if st != "not installed" or (sec is not None and Pe(data).sections()[-1] == sec):
         write_exe(exe, uninstall_exe(data))
     print("Instant Gifts removed.")
     return 0

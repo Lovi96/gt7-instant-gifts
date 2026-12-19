@@ -8,7 +8,8 @@ gone: the screen stays black and silent behind the prize card, and you can accep
 
 ## Requirements
 
-- **Gran Turismo 7 (PS4 v1.71) running on RyGT**, on Windows or Linux/Wine.
+- **Gran Turismo 7 (PS4 v1.71 or v1.73) running on RyGT**, on Windows or Linux/Wine. The
+  installer finds out which one you have.
 - **Python 3.10 or newer**. No extra packages. On Windows, get it from
   [python.org](https://www.python.org/downloads/) and tick "Add python.exe to PATH".
 
@@ -35,7 +36,9 @@ To check whether it's installed: `py -3 instant_gifts.py status "<RyGT folder>"`
 - **Standalone.** It needs no other mod and doesn't change RyGT.
 - **GT7 Classic Career (GT4GT7):** works alongside it, installed before or after.
   If another mod's uninstaller restores its own backup of the exe, Instant Gifts goes with it;
-  just run `install.bat` again.
+  just run `install.bat` again. On 1.73 both mods add a code section to the exe. If you
+  uninstall the one that was installed first, its section stays in place, unused, so the
+  other one keeps working. It is removed later, or reused if you install that mod again.
 - **Updating:** running `install.bat` from a newer version replaces the old one.
 - The installer checks every byte it changes first. On a different game or RyGT build it stops
   with an error and changes nothing.
