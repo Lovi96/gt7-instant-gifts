@@ -285,10 +285,11 @@ def write_exe(exe: Path, data: bytes) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3 or argv[1] not in ("install", "uninstall", "status"):
+    if len(argv) < 3 or argv[1] not in ("install", "uninstall", "status"):
         print(__doc__.strip().splitlines()[-1])
         return 2
-    cmd, root = argv[1], Path(argv[2].strip().strip('"'))
+    # A dragged-in folder with spaces can arrive split or with stray quotes.
+    cmd, root = argv[1], Path(" ".join(argv[2:]).replace('"', "").strip())
     exe = root / EXE_NAME
     if not exe.is_file():
         print(f"{EXE_NAME} not found in {root}")
