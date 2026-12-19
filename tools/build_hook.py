@@ -1,7 +1,8 @@
 """Developer tool: assembles the .igift section code that instant_gifts.py embeds.
 Needs keystone-engine and capstone. Run it and paste its output into instant_gifts.py.
 
-Three entry points (exe RVAs are GT7 v1.71 under RyGT; eboot = exe - 0x10000):
+Three entry points (exe RVAs are GT7 v1.71 under RyGT; eboot = exe - 0x10000). The code is the
+same for v1.73: only the game addresses differ, and instant_gifts.py (GAMES) fills them in.
 
 QUEUE: entry of the stage queue function 0x2189500, queue(rdi queue, esi opcode, rdx text,
   rcx callback, r8d id). Opcode 2 = command file path (SceneFace.loadCommandFile), opcode 0 =
